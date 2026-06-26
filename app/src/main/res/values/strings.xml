@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Brijx Smart TP</string>
+    <string name="create_script">Create Script</string>
+    <string name="edit_script">Edit Script</string>
+    <string name="save_script">Save Script</string>
+    <string name="delete_script">Delete Script</string>
+    <string name="script_title">Title</string>
+    <string name="script_content">Script Content</string>
+    <string name="no_scripts">No scripts saved yet. Click the + button to create your first script!</string>
+    <string name="overlay_permission_title">System Overlay Permission Required</string>
+    <string name="overlay_permission_desc">This app needs permission to display the floating teleprompter on top of other apps (like your camera). Please grant this permission in the next screen.</string>
+    <string name="grant_permission">Grant Permission</string>
+</resources>

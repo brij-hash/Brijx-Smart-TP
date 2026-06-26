@@ -1,0 +1,6 @@
+{
+  "name": "Brijx Smart TP",
+  "description": "A floating teleprompter app for solo content creators that displays scripts on top of other apps like the native camera, with smart scrolling and voice-tracking fallback.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
