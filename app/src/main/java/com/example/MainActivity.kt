@@ -69,7 +69,6 @@ fun MainAppScreen(viewModel: ScriptViewModel = viewModel()) {
     
     // Dialog and permission states
     var showPermissionDialog by remember { mutableStateOf(false) }
-    var showMicPermissionDialog by remember { mutableStateOf(false) }
     var pendingLaunchScript by remember { mutableStateOf<Script?>(null) }
 
     // Overlay permission launcher
@@ -83,28 +82,7 @@ fun MainAppScreen(viewModel: ScriptViewModel = viewModel()) {
         }
     }
 
-    // Audio permission launcher
-    val audioPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        if (isGranted) {
-            // Check overlay permission next
-            checkOverlayAndLaunch(context, pendingLaunchScript!!, {
-                showPermissionDialog = true
-            }, {
-                launchOverlayService(context, pendingLaunchScript!!)
-                pendingLaunchScript = null
-            })
-        } else {
-            // Fallback: Proceed even without microphone, service handles it gracefully
-            checkOverlayAndLaunch(context, pendingLaunchScript!!, {
-                showPermissionDialog = true
-            }, {
-                launchOverlayService(context, pendingLaunchScript!!)
-                pendingLaunchScript = null
-            })
-        }
-    }
+
 
     // Document Picker launcher
     val documentPickerLauncher = rememberLauncherForActivityResult(
@@ -199,22 +177,12 @@ fun MainAppScreen(viewModel: ScriptViewModel = viewModel()) {
                     onDelete = { viewModel.deleteScript(it.id) },
                     onLaunch = { script ->
                         pendingLaunchScript = script
-                        // Request Microphone permission first for Speech-to-Text tracking
-                        val hasMicPermission = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.RECORD_AUDIO
-                        ) == PackageManager.PERMISSION_GRANTED
-
-                        if (!hasMicPermission) {
-                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        } else {
-                            checkOverlayAndLaunch(context, script, {
-                                showPermissionDialog = true
-                            }, {
-                                launchOverlayService(context, script)
-                                pendingLaunchScript = null
-                            })
-                        }
+                        checkOverlayAndLaunch(context, script, {
+                            showPermissionDialog = true
+                        }, {
+                            launchOverlayService(context, script)
+                            pendingLaunchScript = null
+                        })
                     }
                 )
             }
@@ -640,6 +608,10 @@ private fun launchOverlayService(context: Context, script: Script) {
         context.startForegroundService(serviceIntent)
     } else {
         context.startService(serviceIntent)
+    }
+    // Close the background window automatically so that users can use camera/other apps in the background
+    if (context is android.app.Activity) {
+        context.finish()
     }
 }
 

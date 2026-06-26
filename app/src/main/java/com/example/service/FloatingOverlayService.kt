@@ -10,9 +10,7 @@ import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
+
 import android.view.Gravity
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
@@ -44,6 +42,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -67,9 +66,6 @@ class FloatingOverlayService : Service() {
     private lateinit var params: WindowManager.LayoutParams
     private lateinit var serviceLifecycleOwner: ServiceLifecycleOwner
 
-    private var speechRecognizer: SpeechRecognizer? = null
-    private var isSpeechActive = false
-
     companion object {
         private const val CHANNEL_ID = "floating_teleprompter_channel"
         private const val NOTIFICATION_ID = 1001
@@ -84,7 +80,15 @@ class FloatingOverlayService : Service() {
         serviceLifecycleOwner = ServiceLifecycleOwner()
         serviceLifecycleOwner.start()
         createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                buildNotification(),
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, buildNotification())
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -139,103 +143,13 @@ class FloatingOverlayService : Service() {
                             } catch (e: Exception) {
                                 // View might be detached
                             }
-                        },
-                        onStartSpeech = { startSpeechListener() },
-                        onStopSpeech = { stopSpeechListener() }
+                        }
                     )
                 }
             }
         }
 
         windowManager.addView(composeView, params)
-    }
-
-    private fun startSpeechListener() {
-        if (speechRecognizer != null) return
-        
-        mainExecutor.execute {
-            try {
-                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
-                    setRecognitionListener(object : RecognitionListener {
-                        override fun onReadyForSpeech(params: Bundle?) {}
-                        override fun onBeginningOfSpeech() {}
-                        override fun onRmsChanged(rmsdB: Float) {}
-                        override fun onBufferReceived(buffer: ByteArray?) {}
-                        override fun onEndOfSpeech() {}
-                        
-                        override fun onError(error: Int) {
-                            // If audio input is locked, notify the UI state to trigger fallback auto-scroll
-                            isSpeechActive = false
-                            speechRecognizer?.destroy()
-                            speechRecognizer = null
-                            sendBroadcast(Intent("com.example.teleprompter.SPEECH_ERROR"))
-                        }
-
-                        override fun onResults(results: Bundle?) {
-                            val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            if (!matches.isNullOrEmpty()) {
-                                val spokenText = matches[0]
-                                sendSpeechResultBroadcast(spokenText)
-                            }
-                            // Loop speech recognition in active mode
-                            if (isSpeechActive) {
-                                restartSpeech()
-                            }
-                        }
-
-                        override fun onPartialResults(partialResults: Bundle?) {
-                            val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            if (!matches.isNullOrEmpty()) {
-                                val spokenText = matches[0]
-                                sendSpeechResultBroadcast(spokenText)
-                            }
-                        }
-
-                        override fun onEvent(eventType: Int, params: Bundle?) {}
-                    })
-                }
-
-                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                }
-                
-                isSpeechActive = true
-                speechRecognizer?.startListening(intent)
-            } catch (e: Exception) {
-                isSpeechActive = false
-                speechRecognizer = null
-                sendBroadcast(Intent("com.example.teleprompter.SPEECH_ERROR"))
-            }
-        }
-    }
-
-    private fun restartSpeech() {
-        try {
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            }
-            speechRecognizer?.startListening(intent)
-        } catch (e: Exception) {
-            isSpeechActive = false
-        }
-    }
-
-    private fun stopSpeechListener() {
-        isSpeechActive = false
-        speechRecognizer?.stopListening()
-        speechRecognizer?.destroy()
-        speechRecognizer = null
-    }
-
-    private fun sendSpeechResultBroadcast(text: String) {
-        val intent = Intent("com.example.teleprompter.SPEECH_RESULT").apply {
-            putExtra("spoken_text", text)
-        }
-        sendBroadcast(intent)
     }
 
     private fun createNotificationChannel() {
@@ -256,14 +170,13 @@ class FloatingOverlayService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Teleprompter Running")
             .setContentText("The floating teleprompter is active on top of other apps.")
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setSmallIcon(android.R.drawable.ic_menu_info_details)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        stopSpeechListener()
         composeView?.let {
             try {
                 windowManager.removeView(it)
@@ -277,8 +190,13 @@ class FloatingOverlayService : Service() {
     // Custom LifecycleOwner, ViewModelStoreOwner, and SavedStateRegistryOwner for the ComposeView
     private class ServiceLifecycleOwner : LifecycleOwner, ViewModelStoreOwner, SavedStateRegistryOwner {
         private val lifecycleRegistry = LifecycleRegistry(this)
+        override val lifecycle: Lifecycle get() = lifecycleRegistry
+
         private val store = ViewModelStore()
+        override val viewModelStore: ViewModelStore get() = store
+
         private val savedStateController = SavedStateRegistryController.create(this)
+        override val savedStateRegistry: SavedStateRegistry get() = savedStateController.savedStateRegistry
 
         init {
             savedStateController.performRestore(null)
@@ -294,10 +212,6 @@ class FloatingOverlayService : Service() {
             lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
             store.clear()
         }
-
-        override val lifecycle: Lifecycle = lifecycleRegistry
-        override val viewModelStore: ViewModelStore = store
-        override val savedStateRegistry: SavedStateRegistry = savedStateController.savedStateRegistry
     }
 }
 
@@ -306,9 +220,7 @@ fun FloatingTeleprompterUI(
     title: String,
     scriptText: String,
     onClose: () -> Unit,
-    onDrag: (Float, Float) -> Unit,
-    onStartSpeech: () -> Unit,
-    onStopSpeech: () -> Unit
+    onDrag: (Float, Float) -> Unit
 ) {
     val context = LocalContext.current
     
@@ -322,69 +234,16 @@ fun FloatingTeleprompterUI(
 
     // Scrolling states
     val scrollState = rememberScrollState()
-    var isVoiceTrackingEnabled by remember { mutableStateOf(false) }
-    var showSpeechErrorFeedback by remember { mutableStateOf(false) }
+
 
     // Floating UI Dragging
     var lastDragOffset by remember { mutableStateOf(Offset(0f, 0f)) }
 
-    // Listen to Speech Recognizer Broadcasts
-    DisposableEffect(isVoiceTrackingEnabled, isPlaying) {
-        val receiver = object : android.content.BroadcastReceiver() {
-            override fun onReceive(ctx: Context?, intent: Intent?) {
-                when (intent?.action) {
-                    "com.example.teleprompter.SPEECH_RESULT" -> {
-                        val spokenText = intent.getStringExtra("spoken_text") ?: ""
-                        // Match words and scroll
-                        val words = scriptText.split(" ")
-                        val spokenWords = spokenText.lowercase().split(" ")
-                        
-                        if (spokenWords.isNotEmpty()) {
-                            // Find matching word
-                            val lastSpoken = spokenWords.last()
-                            val index = words.indexOfFirst { it.lowercase().contains(lastSpoken) }
-                            if (index != -1) {
-                                val ratio = index.toFloat() / words.size.coerceAtLeast(1)
-                                val targetScroll = (scrollState.maxValue * ratio).toInt()
-                                CoroutineScope(Dispatchers.Main).launch {
-                                    scrollState.animateScrollTo(targetScroll)
-                                }
-                            }
-                        }
-                    }
-                    "com.example.teleprompter.SPEECH_ERROR" -> {
-                        // Fail gracefully to auto-scroll
-                        showSpeechErrorFeedback = true
-                        isVoiceTrackingEnabled = false
-                    }
-                }
-            }
-        }
 
-        val filter = android.content.IntentFilter().apply {
-            addAction("com.example.teleprompter.SPEECH_RESULT")
-            addAction("com.example.teleprompter.SPEECH_ERROR")
-        }
-        
-        if (isVoiceTrackingEnabled && isPlaying) {
-            onStartSpeech()
-            context.registerReceiver(receiver, filter)
-        } else {
-            onStopSpeech()
-        }
-
-        onDispose {
-            try {
-                context.unregisterReceiver(receiver)
-            } catch (e: Exception) {
-                // Not registered
-            }
-        }
-    }
 
     // Auto-scrolling coroutine loop
-    LaunchedEffect(isPlaying, scrollSpeed, isVoiceTrackingEnabled) {
-        if (isPlaying && !isVoiceTrackingEnabled) {
+    LaunchedEffect(isPlaying, scrollSpeed) {
+        if (isPlaying) {
             while (isActive) {
                 // ScrollSpeed maps to steps per frame
                 val baseStep = scrollSpeed * 0.15f
@@ -394,8 +253,8 @@ fun FloatingTeleprompterUI(
         }
     }
 
-    // Background color with opacity
-    val backgroundColor = Color.Black.copy(alpha = bgOpacity)
+    // Background color with opacity (slate-blue tinted)
+    val backgroundColor = Color(0xFF0A121D).copy(alpha = bgOpacity)
 
     Card(
         modifier = Modifier
@@ -489,29 +348,13 @@ fun FloatingTeleprompterUI(
 
                 // Overlay target reading line indicator (Central overlay line guide)
                 Divider(
-                    color = Color.Cyan.copy(alpha = 0.5f),
+                    color = Color(0xFF3B92FF).copy(alpha = 0.5f),
                     thickness = 1.dp,
                     modifier = Modifier
                         .align(Alignment.Center)
                         .fillMaxWidth()
                         .padding(horizontal = 4.dp)
                 )
-
-                // Feedback Banner if Speech recognition fails
-                if (showSpeechErrorFeedback) {
-                    Snackbar(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(4.dp),
-                        action = {
-                            TextButton(onClick = { showSpeechErrorFeedback = false }) {
-                                Text("OK", color = Color.Cyan)
-                            }
-                        }
-                    ) {
-                        Text("Microphone busy - Falling back to auto-scroll", fontSize = 11.sp)
-                    }
-                }
             }
 
             // 3. UI Modes (State A vs State B)
@@ -540,15 +383,15 @@ fun FloatingTeleprompterUI(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text("Font Size", color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp)
-                                Text("${fontSize.toInt()}sp", color = Color.Cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text("${fontSize.toInt()}sp", color = Color(0xFF3B92FF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             }
                             Slider(
                                 value = fontSize,
                                 onValueChange = { fontSize = it },
                                 valueRange = 14f..36f,
                                 colors = SliderDefaults.colors(
-                                    thumbColor = Color.Cyan,
-                                    activeTrackColor = Color.Cyan
+                                    thumbColor = Color(0xFF3B92FF),
+                                    activeTrackColor = Color(0xFF3B92FF)
                                 ),
                                 modifier = Modifier.height(24.dp)
                             )
@@ -561,15 +404,15 @@ fun FloatingTeleprompterUI(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text("Speed", color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp)
-                                Text("${scrollSpeed.toInt()}", color = Color.Cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text("${scrollSpeed.toInt()}", color = Color(0xFF3B92FF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             }
                             Slider(
                                 value = scrollSpeed,
                                 onValueChange = { scrollSpeed = it },
                                 valueRange = 1f..10f,
                                 colors = SliderDefaults.colors(
-                                    thumbColor = Color.Cyan,
-                                    activeTrackColor = Color.Cyan
+                                    thumbColor = Color(0xFF3B92FF),
+                                    activeTrackColor = Color(0xFF3B92FF)
                                 ),
                                 modifier = Modifier.height(24.dp)
                             )
@@ -584,41 +427,24 @@ fun FloatingTeleprompterUI(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1.2f)) {
+                        Column(modifier = Modifier.weight(1.5f)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text("Opacity", color = Color.White.copy(alpha = 0.7f), fontSize = 10.sp)
-                                Text("${(bgOpacity * 100).toInt()}%", color = Color.Cyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text("${(bgOpacity * 100).toInt()}%", color = Color(0xFF3B92FF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             }
                             Slider(
                                 value = bgOpacity,
                                 onValueChange = { bgOpacity = it },
-                                valueRange = 0.1f..0.9f,
+                                valueRange = 0.05f..1.0f,
                                 colors = SliderDefaults.colors(
-                                    thumbColor = Color.Cyan,
-                                    activeTrackColor = Color.Cyan
+                                    thumbColor = Color(0xFF3B92FF),
+                                    activeTrackColor = Color(0xFF3B92FF)
                                 ),
                                 modifier = Modifier.height(24.dp)
                             )
-                        }
-
-                        // Voice mode toggle
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .weight(0.8f)
-                                .clickable { isVoiceTrackingEnabled = !isVoiceTrackingEnabled }
-                                .padding(vertical = 2.dp)
-                        ) {
-                            Checkbox(
-                                checked = isVoiceTrackingEnabled,
-                                onCheckedChange = { isVoiceTrackingEnabled = it },
-                                colors = CheckboxDefaults.colors(checkedColor = Color.Cyan, checkmarkColor = Color.Black),
-                                modifier = Modifier.size(32.dp)
-                            )
-                            Text("Voice Follow", color = Color.White, fontSize = 10.sp)
                         }
 
                         // Action Start Button
@@ -627,16 +453,16 @@ fun FloatingTeleprompterUI(
                                 isScrollingMode = true
                                 isPlaying = true
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color.Cyan),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3B92FF)),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier
                                 .height(36.dp)
                                 .testTag("start_scrolling_btn")
                         ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Start", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text("Start", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
                 }
@@ -667,7 +493,7 @@ fun FloatingTeleprompterUI(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isVoiceTrackingEnabled) "Voice Active" else "Auto Scrolling",
+                            text = if (isPlaying) "Scrolling" else "Paused",
                             color = Color.White.copy(alpha = 0.6f),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium
